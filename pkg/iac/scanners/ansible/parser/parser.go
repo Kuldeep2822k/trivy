@@ -698,9 +698,6 @@ func (p *Parser) resolveRoleInclude(parentVars vars.Vars, task *Task) (ResolvedT
 
 	var errs error
 	for _, roleTask := range roleTasks {
-		// TODO: do not update the parent in the metadata here, as the dependency chain may be lost
-		// if the task is a role dependency task
-		// task.updateParent(t)
 		children, err := p.expandTask(roleScopeVars, roleTask)
 		if err != nil {
 			errs = multierror.Append(xerrors.Errorf("expand task: %w", err))
