@@ -43,11 +43,19 @@ func getVersioning(module parser.Module) s3.Versioning {
 }
 
 func getEncryption(module parser.Module) s3.Encryption {
+	algo := module.StringValue("encryption")
+	keyId := module.StringValue("encryption_key_id")
+
+	enabled := iacTypes.Bool(false, module.Metadata())
+	if algo.IsNotEmpty() || keyId.IsNotEmpty() {
+		enabled = iacTypes.Bool(true, module.Metadata())
+	}
+
 	return s3.Encryption{
 		Metadata:  module.Metadata(),
-		Algorithm: module.StringValue("encryption"),
-		KMSKeyId:  module.StringValue("encryption_key_id"),
-		Enabled:   iacTypes.Bool(false, module.Metadata()), // TODO: handle
+		Algorithm: algo,
+		KMSKeyId:  keyId,
+		Enabled:   enabled,
 	}
 }
 
