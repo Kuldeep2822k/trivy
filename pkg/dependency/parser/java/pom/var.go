@@ -19,7 +19,7 @@ func isProperty(s string) bool {
 	return false
 }
 
-func evaluateVariable(s string, props map[string]string, seenProps []string) string {
+func evaluateVariable(s string, props map[string]string, env map[string]string, seenProps []string) string {
 	if props == nil {
 		props = make(map[string]string)
 	}
@@ -30,7 +30,13 @@ func evaluateVariable(s string, props map[string]string, seenProps []string) str
 		// env.X: https://maven.apache.org/pom.html#Properties
 		// e.g. env.PATH
 		if after, ok := strings.CutPrefix(m[1], "env."); ok {
-			newValue = os.Getenv(after)
+			if env != nil {
+				if val, ok := env[after]; ok {
+					newValue = val
+				}
+			} else {
+				newValue = os.Getenv(after)
+			}
 		} else {
 			// <properties> might include another property.
 			// e.g. <animal.sniffer.skip>${skipTests}</animal.sniffer.skip>
@@ -42,7 +48,7 @@ func evaluateVariable(s string, props map[string]string, seenProps []string) str
 					return ""
 				}
 				seenProps = append(seenProps, ss) // save evaluated props to check if we get this prop again
-				newValue = evaluateVariable(ss, props, seenProps)
+				newValue = evaluateVariable(ss, props, env, seenProps)
 				seenProps = []string{} // clear props if we returned from recursive. Required for correct work with 2 same props like ${foo}-${foo}
 			}
 

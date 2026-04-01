@@ -102,11 +102,11 @@ func (p Proxy) isNonProxyHost(host string) bool {
 	return false
 }
 
-func readSettings() settings {
+func readSettings(env map[string]string) settings {
 	s := settings{}
 
 	userSettingsPath := filepath.Join(os.Getenv("HOME"), ".m2", "settings.xml")
-	userSettings, err := openSettings(userSettingsPath)
+	userSettings, err := openSettings(userSettingsPath, env)
 	if err == nil {
 		s = userSettings
 	}
@@ -117,7 +117,7 @@ func readSettings() settings {
 		mavenHome = mHome
 	}
 	globalSettingsPath := filepath.Join(mavenHome, "conf", "settings.xml")
-	globalSettings, err := openSettings(globalSettingsPath)
+	globalSettings, err := openSettings(globalSettingsPath, env)
 	if err == nil {
 		// We need to merge global and user settings. User settings being dominant.
 		// https://maven.apache.org/settings.html#quick-overview
@@ -146,7 +146,7 @@ func readSettings() settings {
 	return s
 }
 
-func openSettings(filePath string) (settings, error) {
+func openSettings(filePath string, env map[string]string) (settings, error) {
 	f, err := os.Open(filePath)
 	if err != nil {
 		return settings{}, err
@@ -160,39 +160,39 @@ func openSettings(filePath string) (settings, error) {
 		return settings{}, err
 	}
 
-	expandAllEnvPlaceholders(&s)
+	expandAllEnvPlaceholders(&s, env)
 
 	return s, nil
 }
 
-func expandAllEnvPlaceholders(s *settings) {
-	s.LocalRepository = evaluateVariable(s.LocalRepository, nil, nil)
+func expandAllEnvPlaceholders(s *settings, env map[string]string) {
+	s.LocalRepository = evaluateVariable(s.LocalRepository, nil, env, nil)
 	for i, server := range s.Servers {
-		s.Servers[i].ID = evaluateVariable(server.ID, nil, nil)
-		s.Servers[i].Username = evaluateVariable(server.Username, nil, nil)
-		s.Servers[i].Password = evaluateVariable(server.Password, nil, nil)
+		s.Servers[i].ID = evaluateVariable(server.ID, nil, env, nil)
+		s.Servers[i].Username = evaluateVariable(server.Username, nil, env, nil)
+		s.Servers[i].Password = evaluateVariable(server.Password, nil, env, nil)
 	}
 
 	for i, profile := range s.Profiles {
-		s.Profiles[i].ID = evaluateVariable(profile.ID, nil, nil)
+		s.Profiles[i].ID = evaluateVariable(profile.ID, nil, env, nil)
 		for j, repo := range profile.Repositories {
-			s.Profiles[i].Repositories[j].ID = evaluateVariable(repo.ID, nil, nil)
-			s.Profiles[i].Repositories[j].Name = evaluateVariable(repo.Name, nil, nil)
-			s.Profiles[i].Repositories[j].URL = evaluateVariable(repo.URL, nil, nil)
+			s.Profiles[i].Repositories[j].ID = evaluateVariable(repo.ID, nil, env, nil)
+			s.Profiles[i].Repositories[j].Name = evaluateVariable(repo.Name, nil, env, nil)
+			s.Profiles[i].Repositories[j].URL = evaluateVariable(repo.URL, nil, env, nil)
 		}
 	}
 	for i, activeProfile := range s.ActiveProfiles {
-		s.ActiveProfiles[i] = evaluateVariable(activeProfile, nil, nil)
+		s.ActiveProfiles[i] = evaluateVariable(activeProfile, nil, env, nil)
 	}
 
 	for i, proxy := range s.Proxies {
-		s.Proxies[i].ID = evaluateVariable(proxy.ID, nil, nil)
-		s.Proxies[i].Active = evaluateVariable(proxy.Active, nil, nil)
-		s.Proxies[i].Protocol = evaluateVariable(proxy.Protocol, nil, nil)
-		s.Proxies[i].Host = evaluateVariable(proxy.Host, nil, nil)
-		s.Proxies[i].Port = evaluateVariable(proxy.Port, nil, nil)
-		s.Proxies[i].Username = evaluateVariable(proxy.Username, nil, nil)
-		s.Proxies[i].Password = evaluateVariable(proxy.Password, nil, nil)
-		s.Proxies[i].NonProxyHosts = evaluateVariable(proxy.NonProxyHosts, nil, nil)
+		s.Proxies[i].ID = evaluateVariable(proxy.ID, nil, env, nil)
+		s.Proxies[i].Active = evaluateVariable(proxy.Active, nil, env, nil)
+		s.Proxies[i].Protocol = evaluateVariable(proxy.Protocol, nil, env, nil)
+		s.Proxies[i].Host = evaluateVariable(proxy.Host, nil, env, nil)
+		s.Proxies[i].Port = evaluateVariable(proxy.Port, nil, env, nil)
+		s.Proxies[i].Username = evaluateVariable(proxy.Username, nil, env, nil)
+		s.Proxies[i].Password = evaluateVariable(proxy.Password, nil, env, nil)
+		s.Proxies[i].NonProxyHosts = evaluateVariable(proxy.NonProxyHosts, nil, env, nil)
 	}
 }
