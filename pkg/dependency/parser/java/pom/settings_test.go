@@ -386,7 +386,7 @@ func Test_ReadSettings(t *testing.T) {
 				t.Setenv(env, settingsDir)
 			}
 
-			gotSettings := readSettings()
+			gotSettings := readSettings(nil)
 			require.Equal(t, tt.wantSettings, gotSettings)
 		})
 	}

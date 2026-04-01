@@ -80,6 +80,7 @@ type Parser struct {
 	offline         bool
 	servers         []Server
 	httpClient      *http.Client
+	env             map[string]string
 }
 
 func NewParser(filePath string, opts ...option) *Parser {
@@ -88,7 +89,14 @@ func NewParser(filePath string, opts ...option) *Parser {
 		defaultRepo: mavenCentralRepo,
 	}
 
-	s := readSettings()
+	envMap := make(map[string]string)
+	for _, e := range os.Environ() {
+		if k, v, ok := strings.Cut(e, "="); ok {
+			envMap[k] = v
+		}
+	}
+
+	s := readSettings(envMap)
 	o.settingsRepos = s.effectiveRepositories()
 	localRepository := s.LocalRepository
 	if localRepository == "" {
@@ -143,6 +151,7 @@ func NewParser(filePath string, opts ...option) *Parser {
 		httpClient: &http.Client{
 			Transport: tr.Build(),
 		},
+		env: envMap,
 	}
 }
 
@@ -160,6 +169,7 @@ func (p *Parser) Parse(ctx context.Context, r xio.ReadSeekerAt) ([]ftypes.Packag
 	// Analyze root POM
 	result, err := p.analyze(ctx, root, analysisOptions{
 		rootFilePath: p.rootPath,
+		env:          p.env,
 	})
 	if err != nil {
 		return nil, nil, xerrors.Errorf("analyze error (%s): %w", p.rootPath, err)
@@ -348,12 +358,13 @@ func (p *Parser) parseModule(ctx context.Context, currentPath, relativePath stri
 	result, err := p.analyze(ctx, module, analysisOptions{
 		rootFilePath: module.filePath,
 		repositories: repos,
+		env:          p.env,
 	})
 	if err != nil {
 		return artifact{}, xerrors.Errorf("analyze error: %w", err)
 	}
 
-	moduleArtifact := module.artifact()
+	moduleArtifact := module.artifact(p.env)
 	moduleArtifact.Module = true
 	moduleArtifact.RootFilePath = module.filePath
 	moduleArtifact.Relationship = ftypes.RelationshipWorkspace
@@ -392,6 +403,7 @@ func (p *Parser) resolve(ctx context.Context, art artifact, rootDepManagement []
 		depManagement: rootDepManagement,
 		rootFilePath:  art.RootFilePath,
 		repositories:  art.Repositories,
+		env:           p.env,
 	})
 	if err != nil {
 		return analysisResult{}, xerrors.Errorf("analyze error: %w", err)
@@ -415,6 +427,7 @@ type analysisOptions struct {
 	depManagement []pomDependency // from the root POM
 	rootFilePath  string          // File path of the root POM or module POM
 	repositories  []repository    // Repositories inherited from parent
+	env           map[string]string // Environment variables passed down
 }
 
 func (p *Parser) analyze(ctx context.Context, pom *pom, opts analysisOptions) (analysisResult, error) {
@@ -433,7 +446,7 @@ func (p *Parser) analyze(ctx context.Context, pom *pom, opts analysisOptions) (a
 
 	// Resolve parent POM
 	// TODO handle repos from parents
-	if err := p.resolveParent(ctx, pom, opts.repositories); err != nil {
+	if err := p.resolveParent(ctx, pom, opts.repositories, opts.env); err != nil {
 		return analysisResult{}, xerrors.Errorf("pom resolve error: %w", err)
 	}
 
@@ -446,7 +459,7 @@ func (p *Parser) analyze(ctx context.Context, pom *pom, opts analysisOptions) (a
 	}
 	deps = p.filterDependencies(deps, opts.exclusions)
 
-	art := pom.artifact()
+	art := pom.artifact(opts.env)
 	art.RootFilePath = opts.rootFilePath
 	art.Repositories = opts.repositories
 
@@ -461,19 +474,19 @@ func (p *Parser) analyze(ctx context.Context, pom *pom, opts analysisOptions) (a
 }
 
 // resolveParent resolves its parent POMs and inherits properties, dependencies, and dependencyManagement.
-func (p *Parser) resolveParent(ctx context.Context, pom *pom, pomRepos []repository) error {
+func (p *Parser) resolveParent(ctx context.Context, pom *pom, pomRepos []repository, env map[string]string) error {
 	if pom.nil() {
 		return nil
 	}
 
 	// Parse parent POM
-	parent, err := p.parseParent(ctx, pom.filePath, pom.content.Parent, pomRepos)
+	parent, err := p.parseParent(ctx, pom.filePath, pom.content.Parent, pomRepos, env)
 	if err != nil {
 		return xerrors.Errorf("parent error: %w", err)
 	}
 
 	// Inherit values/properties from parent
-	pom.inherit(parent)
+	pom.inherit(parent, env)
 
 	// Merge properties
 	pom.content.Properties = p.mergeProperties(pom.content.Properties, parent.content.Properties)
@@ -528,7 +541,7 @@ func (p *Parser) parseDependencies(ctx context.Context, deps []pomDependency, pr
 	var dependencies []artifact
 	for _, d := range deps {
 		// Resolve dependencies
-		d = d.Resolve(props, depManagement, rootDepManagement)
+		d = d.Resolve(props, depManagement, rootDepManagement, opts.env)
 
 		if (d.Scope != "" && d.Scope != "compile" && d.Scope != "runtime") || d.Optional {
 			continue
@@ -551,14 +564,14 @@ func (p *Parser) resolveDepManagement(ctx context.Context, props map[string]stri
 			imports = append(imports, dep)
 		} else {
 			// Evaluate variables
-			newDepManagement = append(newDepManagement, dep.Resolve(props, nil, nil))
+			newDepManagement = append(newDepManagement, dep.Resolve(props, nil, nil, p.env))
 		}
 	}
 
 	// Managed dependencies with a scope of "import" should be processed after other managed dependencies.
 	// cf. https://maven.apache.org/guides/introduction/introduction-to-dependency-mechanism.html#importing-dependencies
 	for _, imp := range imports {
-		art := newArtifact(imp.GroupID, imp.ArtifactID, imp.Version, nil, props)
+		art := newArtifact(imp.GroupID, imp.ArtifactID, imp.Version, nil, props, p.env)
 		result, err := p.resolve(ctx, art, nil)
 		if shouldReturnError(err) {
 			return nil, err
@@ -575,7 +588,7 @@ func (p *Parser) resolveDepManagement(ctx context.Context, props map[string]stri
 		}
 		for k, dd := range result.dependencyManagement {
 			// Evaluate variables and overwrite dependencyManagement
-			result.dependencyManagement[k] = dd.Resolve(newProps, nil, nil)
+			result.dependencyManagement[k] = dd.Resolve(newProps, nil, nil, p.env)
 		}
 		newDepManagement = p.mergeDependencyManagements(newDepManagement, result.dependencyManagement)
 	}
@@ -614,9 +627,9 @@ func excludeDep(exclusions set.Set[string], art artifact) bool {
 	return false
 }
 
-func (p *Parser) parseParent(ctx context.Context, currentPath string, parent pomParent, pomRepos []repository) (*pom, error) {
+func (p *Parser) parseParent(ctx context.Context, currentPath string, parent pomParent, pomRepos []repository, env map[string]string) (*pom, error) {
 	// Pass nil properties so that variables in <parent> are not evaluated.
-	target := newArtifact(parent.GroupId, parent.ArtifactId, parent.Version, nil, nil)
+	target := newArtifact(parent.GroupId, parent.ArtifactId, parent.Version, nil, nil, env)
 	// if version is property (e.g. ${revision}) - we still need to parse this pom
 	if target.IsEmpty() && !isProperty(parent.Version) {
 		return &pom{content: &pomXML{}}, nil
@@ -626,7 +639,7 @@ func (p *Parser) parseParent(ctx context.Context, currentPath string, parent pom
 	logger.Debug("Start parent")
 	defer logger.Debug("Exit parent")
 
-	parentPOM, err := p.retrieveParent(ctx, currentPath, parent.RelativePath, target, pomRepos)
+	parentPOM, err := p.retrieveParent(ctx, currentPath, parent.RelativePath, target, pomRepos, env)
 	if err != nil {
 		if shouldReturnError(err) {
 			return nil, err
@@ -635,19 +648,19 @@ func (p *Parser) parseParent(ctx context.Context, currentPath string, parent pom
 		return &pom{content: &pomXML{}}, nil
 	}
 
-	if err = p.resolveParent(ctx, parentPOM, pomRepos); err != nil {
+	if err = p.resolveParent(ctx, parentPOM, pomRepos, env); err != nil {
 		return nil, xerrors.Errorf("parent pom resolve error: %w", err)
 	}
 
 	return parentPOM, nil
 }
 
-func (p *Parser) retrieveParent(ctx context.Context, currentPath, relativePath string, target artifact, pomRepos []repository) (*pom, error) {
+func (p *Parser) retrieveParent(ctx context.Context, currentPath, relativePath string, target artifact, pomRepos []repository, env map[string]string) (*pom, error) {
 	var errs error
 
 	// Try relativePath
 	if relativePath != "" {
-		pom, err := p.tryRelativePath(ctx, target, currentPath, relativePath, pomRepos)
+		pom, err := p.tryRelativePath(ctx, target, currentPath, relativePath, pomRepos, env)
 		if err == nil {
 			return pom, nil
 		}
@@ -655,7 +668,7 @@ func (p *Parser) retrieveParent(ctx context.Context, currentPath, relativePath s
 	}
 
 	// If not found, search the parent director
-	pom, err := p.tryRelativePath(ctx, target, currentPath, "../pom.xml", pomRepos)
+	pom, err := p.tryRelativePath(ctx, target, currentPath, "../pom.xml", pomRepos, env)
 	if err == nil {
 		return pom, nil
 	}
@@ -672,7 +685,7 @@ func (p *Parser) retrieveParent(ctx context.Context, currentPath, relativePath s
 	return nil, errs
 }
 
-func (p *Parser) tryRelativePath(ctx context.Context, parentArtifact artifact, currentPath, relativePath string, pomRepos []repository) (*pom, error) {
+func (p *Parser) tryRelativePath(ctx context.Context, parentArtifact artifact, currentPath, relativePath string, pomRepos []repository, env map[string]string) (*pom, error) {
 	parsedPOM, err := p.openRelativePom(currentPath, relativePath)
 	if err != nil {
 		return nil, err
@@ -684,14 +697,14 @@ func (p *Parser) tryRelativePath(ctx context.Context, parentArtifact artifact, c
 	// But GroupID can be inherited from parent (`p.analyze` function is required to get the GroupID).
 	// Version can contain a property (`p.analyze` function is required to get the GroupID).
 	// So we can only match ArtifactID's.
-	if parsedPOM.artifact().ArtifactID != parentArtifact.ArtifactID {
+	if parsedPOM.artifact(env).ArtifactID != parentArtifact.ArtifactID {
 		return nil, xerrors.New("'parent.relativePath' points at wrong local POM")
 	}
-	if err := p.resolveParent(ctx, parsedPOM, pomRepos); err != nil {
+	if err := p.resolveParent(ctx, parsedPOM, pomRepos, env); err != nil {
 		return nil, xerrors.Errorf("analyze error: %w", err)
 	}
 
-	if !parentArtifact.Equal(parsedPOM.artifact()) {
+	if !parentArtifact.Equal(parsedPOM.artifact(env)) {
 		return nil, xerrors.New("'parent.relativePath' points at wrong local POM")
 	}
 

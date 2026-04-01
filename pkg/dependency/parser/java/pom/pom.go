@@ -26,21 +26,21 @@ func (p *pom) nil() bool {
 	return p == nil || p.content == nil
 }
 
-func (p *pom) inherit(parent *pom) {
+func (p *pom) inherit(parent *pom, env map[string]string) {
 	if parent == nil {
 		return
 	}
 	// Merge properties
 	p.content.Properties = utils.MergeMaps(parent.properties(), p.content.Properties)
 
-	art := p.artifact().Inherit(parent.artifact())
+	art := p.artifact(env).Inherit(parent.artifact(env))
 
 	p.content.GroupId = art.GroupID
 	p.content.ArtifactId = art.ArtifactID
 	p.content.Licenses = art.ToPOMLicenses()
 
 	if isProperty(art.Version.String()) {
-		p.content.Version = evaluateVariable(art.Version.String(), p.content.Properties, nil)
+		p.content.Version = evaluateVariable(art.Version.String(), p.content.Properties, env, nil)
 	} else {
 		p.content.Version = art.Version.String()
 	}
@@ -122,8 +122,8 @@ func (p *pom) listProperties(val reflect.Value) map[string]string {
 	return props
 }
 
-func (p *pom) artifact() artifact {
-	return newArtifact(p.content.GroupId, p.content.ArtifactId, p.content.Version, p.licenses(), p.content.Properties)
+func (p *pom) artifact(env map[string]string) artifact {
+	return newArtifact(p.content.GroupId, p.content.ArtifactId, p.content.Version, p.licenses(), p.content.Properties, env)
 }
 
 func (p *pom) licenses() []string {
@@ -204,14 +204,14 @@ func (d pomDependency) Name() string {
 }
 
 // Resolve evaluates variables in the dependency and inherit some fields from dependencyManagement to the dependency.
-func (d pomDependency) Resolve(props map[string]string, depManagement, rootDepManagement []pomDependency) pomDependency {
+func (d pomDependency) Resolve(props map[string]string, depManagement, rootDepManagement []pomDependency, env map[string]string) pomDependency {
 	// Evaluate variables
 	dep := pomDependency{
 		Text:       d.Text,
-		GroupID:    evaluateVariable(d.GroupID, props, nil),
-		ArtifactID: evaluateVariable(d.ArtifactID, props, nil),
-		Version:    evaluateVariable(d.Version, props, nil),
-		Scope:      evaluateVariable(d.Scope, props, nil),
+		GroupID:    evaluateVariable(d.GroupID, props, env, nil),
+		ArtifactID: evaluateVariable(d.ArtifactID, props, env, nil),
+		Version:    evaluateVariable(d.Version, props, env, nil),
+		Scope:      evaluateVariable(d.Scope, props, env, nil),
 		Optional:   d.Optional,
 		Exclusions: d.Exclusions,
 		StartLine:  d.StartLine,
@@ -230,10 +230,10 @@ func (d pomDependency) Resolve(props map[string]string, depManagement, rootDepMa
 	// Inherit version, scope and optional from dependencyManagement if empty
 	if managed, found := findDep(dep.Name(), depManagement); found { // dependencyManagement from parent
 		if dep.Version == "" {
-			dep.Version = evaluateVariable(managed.Version, props, nil)
+			dep.Version = evaluateVariable(managed.Version, props, env, nil)
 		}
 		if dep.Scope == "" {
-			dep.Scope = evaluateVariable(managed.Scope, props, nil)
+			dep.Scope = evaluateVariable(managed.Scope, props, env, nil)
 		}
 		// TODO: need to check the behavior
 		if !dep.Optional {
@@ -247,11 +247,11 @@ func (d pomDependency) Resolve(props map[string]string, depManagement, rootDepMa
 	// we need to overwrite fields according to the managed dependency.
 	if managed, found := findDep(dep.Name(), rootDepManagement); found { // dependencyManagement from the root POM
 		if managed.Version != "" {
-			dep.Version = evaluateVariable(managed.Version, props, nil)
+			dep.Version = evaluateVariable(managed.Version, props, env, nil)
 		}
 
 		if managed.Scope != "" && dep.Scope != "test" {
-			dep.Scope = evaluateVariable(managed.Scope, props, nil)
+			dep.Scope = evaluateVariable(managed.Scope, props, env, nil)
 		}
 
 		if managed.Optional {

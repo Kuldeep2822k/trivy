@@ -42,11 +42,11 @@ type artifact struct {
 	Repositories []repository
 }
 
-func newArtifact(groupID, artifactID, version string, licenses []string, props map[string]string) artifact {
+func newArtifact(groupID, artifactID, version string, licenses []string, props map[string]string, env map[string]string) artifact {
 	return artifact{
-		GroupID:      evaluateVariable(groupID, props, nil),
-		ArtifactID:   evaluateVariable(artifactID, props, nil),
-		Version:      newVersion(evaluateVariable(version, props, nil)),
+		GroupID:      evaluateVariable(groupID, props, env, nil),
+		ArtifactID:   evaluateVariable(artifactID, props, env, nil),
+		Version:      newVersion(evaluateVariable(version, props, env, nil)),
 		Licenses:     licenses,
 		Relationship: ftypes.RelationshipIndirect, // default
 	}
