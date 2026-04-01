@@ -299,7 +299,6 @@ func (p *Parser) resolvePlaybook(
 		playVars := vars.MergeVars(hostVars, parentVars, play.Variables())
 
 		for _, playTask := range play.listTasks() {
-			// TODO: pass parent metadata
 
 			// TODO: Support expanding loops (e.g. 'loop', 'with_items') in tasks.
 			// Example:
@@ -314,7 +313,7 @@ func (p *Parser) resolvePlaybook(
 			//
 			// During expansion, the task should be duplicated for each item with `item` rendered.
 
-			childrenTasks, err := p.expandTask(playVars, playTask)
+			childrenTasks, err := p.expandTask(&play.metadata, playVars, playTask)
 			if err != nil {
 				p.logger.Debug("Failed to expand playbook task",
 					log.String("source", playTask.metadata.Range().String()), log.Err(err))
@@ -411,7 +410,7 @@ func (p *Parser) resolveRoleDefinitionTasks(
 
 	var tasks ResolvedTasks
 	for _, roleTask := range roleTasks {
-		childrenTasks, err := p.expandTask(roleScopeVars, roleTask)
+		childrenTasks, err := p.expandTask(&roleDef.metadata, roleScopeVars, roleTask)
 		if err != nil {
 			p.logger.Debug("Failed to expand role tasks", log.Err(err))
 			continue
@@ -524,24 +523,28 @@ func (p *Parser) resolveRolePath(playbookDirSrc fsutils.FileSource, name string)
 }
 
 // expandTask dispatches task expansion based on task type (block, include, role).
-func (p *Parser) expandTask(parentVars vars.Vars, t *Task) (ResolvedTasks, error) {
+func (p *Parser) expandTask(parentMetadata *iacTypes.Metadata, parentVars vars.Vars, t *Task) (ResolvedTasks, error) {
 
-	// TODO: pass parentVars ?
+	taskMetadata := t.metadata
+	if parentMetadata != nil {
+		taskMetadata.SetParentPtr(parentMetadata)
+	}
+
 	effectiveVars := vars.MergeVars(parentVars, t.Variables())
 
-	taskSource := t.metadata.Range().String()
+	taskSource := taskMetadata.Range().String()
 	switch {
 	case t.isBlock():
-		tasks, err := p.expandBlockTasks(effectiveVars, t)
+		tasks, err := p.expandBlockTasks(&taskMetadata, effectiveVars, t)
 		return wrapIfErr(tasks, fmt.Sprintf("expand block tasks %s", taskSource), err)
 	case t.isTaskInclude():
-		tasks, err := p.resolveTasksInclude(effectiveVars, t)
+		tasks, err := p.resolveTasksInclude(&taskMetadata, effectiveVars, t)
 		return wrapIfErr(tasks, fmt.Sprintf("resolve tasks include %s", taskSource), err)
 	case t.isRoleInclude():
-		tasks, err := p.resolveRoleInclude(effectiveVars, t)
+		tasks, err := p.resolveRoleInclude(&taskMetadata, effectiveVars, t)
 		return wrapIfErr(tasks, fmt.Sprintf("resolve role include %s", taskSource), err)
 	default:
-		resolvedTask := p.resolveTask(t, parentVars)
+		resolvedTask := p.resolveTask(&taskMetadata, t, parentVars)
 		// TODO: check that the task is not absent
 		return ResolvedTasks{resolvedTask}, nil
 	}
@@ -559,11 +562,11 @@ func wrapIfErr[T any](val T, msg string, err error) (T, error) {
 //
 // Blocks group multiple tasks under a single block in a playbook.
 // See https://docs.ansible.com/ansible/latest/playbook_guide/playbooks_blocks.html
-func (p *Parser) expandBlockTasks(parentVars vars.Vars, t *Task) (ResolvedTasks, error) {
+func (p *Parser) expandBlockTasks(parentMetadata *iacTypes.Metadata, parentVars vars.Vars, t *Task) (ResolvedTasks, error) {
 	var res ResolvedTasks
 	var errs error
 	for _, task := range t.inner.Block {
-		children, err := p.expandTask(parentVars, task)
+		children, err := p.expandTask(parentMetadata, parentVars, task)
 		if err != nil {
 			errs = multierror.Append(errs, err)
 		}
@@ -577,8 +580,8 @@ func (p *Parser) expandBlockTasks(parentVars vars.Vars, t *Task) (ResolvedTasks,
 	return res, errs
 }
 
-func (p *Parser) resolveTask(task *Task, parentVars vars.Vars) *ResolvedTask {
-	return task.resolved(p.effecitveVarsForTask(task, parentVars))
+func (p *Parser) resolveTask(taskMetadata *iacTypes.Metadata, task *Task, parentVars vars.Vars) *ResolvedTask {
+	return task.resolved(taskMetadata, p.effecitveVarsForTask(task, parentVars))
 }
 
 func (p *Parser) effecitveVarsForTask(task *Task, parentVars vars.Vars) vars.Vars {
@@ -598,8 +601,8 @@ func specialVarsForTask(task *Task) vars.Vars {
 //
 // Supports Ansible modules 'include_tasks' and 'import_tasks'.
 // See https://docs.ansible.com/ansible/latest/collections/ansible/builtin/include_tasks_module.html
-func (p *Parser) resolveTasksInclude(parentVars vars.Vars, task *Task) (ResolvedTasks, error) {
-	resolvedTask := p.resolveTask(task, parentVars)
+func (p *Parser) resolveTasksInclude(parentMetadata *iacTypes.Metadata, parentVars vars.Vars, task *Task) (ResolvedTasks, error) {
+	resolvedTask := p.resolveTask(parentMetadata, task, parentVars)
 	moduleKeys := withBuiltinPrefix(ModuleIncludeTasks, ModuleImportTasks)
 	m, err := resolvedTask.ResolveModule(moduleKeys, true)
 	if err != nil {
@@ -618,7 +621,7 @@ func (p *Parser) resolveTasksInclude(parentVars vars.Vars, task *Task) (Resolved
 	}
 
 	taskSrc := task.src.Dir().Join(tasksFilePath)
-	includedTasks, err := loadTasks(task.play, &task.metadata, taskSrc)
+	includedTasks, err := loadTasks(task.play, parentMetadata, taskSrc)
 	if err != nil {
 		return nil, xerrors.Errorf("load tasks from %q: %w", taskSrc.Path, err)
 	}
@@ -627,7 +630,7 @@ func (p *Parser) resolveTasksInclude(parentVars vars.Vars, task *Task) (Resolved
 
 	var errs error
 	for _, loadedTask := range includedTasks {
-		children, err := p.expandTask(parentVars, loadedTask)
+		children, err := p.expandTask(parentMetadata, parentVars, loadedTask)
 		if err != nil {
 			errs = multierror.Append(xerrors.Errorf("expand included task: %w", err))
 		}
@@ -645,8 +648,8 @@ func (p *Parser) resolveTasksInclude(parentVars vars.Vars, task *Task) (Resolved
 //
 // Supports Ansible modules 'include_role' and 'import_role'.
 // See https://docs.ansible.com/ansible/latest/collections/ansible/builtin/include_role_module.html
-func (p *Parser) resolveRoleInclude(parentVars vars.Vars, task *Task) (ResolvedTasks, error) {
-	resolvedTask := p.resolveTask(task, parentVars)
+func (p *Parser) resolveRoleInclude(parentMetadata *iacTypes.Metadata, parentVars vars.Vars, task *Task) (ResolvedTasks, error) {
+	resolvedTask := p.resolveTask(parentMetadata, task, parentVars)
 	moduleKeys := withBuiltinPrefix(ModuleIncludeRole, ModuleImportRole)
 	m, err := resolvedTask.ResolveModule(moduleKeys, true)
 	if err != nil {
@@ -698,10 +701,7 @@ func (p *Parser) resolveRoleInclude(parentVars vars.Vars, task *Task) (ResolvedT
 
 	var errs error
 	for _, roleTask := range roleTasks {
-		// TODO: do not update the parent in the metadata here, as the dependency chain may be lost
-		// if the task is a role dependency task
-		// task.updateParent(t)
-		children, err := p.expandTask(roleScopeVars, roleTask)
+		children, err := p.expandTask(parentMetadata, roleScopeVars, roleTask)
 		if err != nil {
 			errs = multierror.Append(xerrors.Errorf("expand task: %w", err))
 		}

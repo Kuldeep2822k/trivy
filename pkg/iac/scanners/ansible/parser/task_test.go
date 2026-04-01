@@ -27,7 +27,7 @@ nested:
 		"msg":  "hello",
 		"num":  42,
 	}
-	resolved := task.resolved(vars.NewVars(plainVars, 0))
+	resolved := task.resolved(nil, vars.NewVars(plainVars, 0))
 
 	data, err := yaml.Marshal(resolved)
 	require.NoError(t, err)
@@ -63,7 +63,7 @@ func TestResolvedTasks_GetModules(t *testing.T) {
 
 	var resolved ResolvedTasks
 	for _, t := range tasks {
-		resolved = append(resolved, t.resolved(nil))
+		resolved = append(resolved, t.resolved(nil, nil))
 	}
 
 	modules := resolved.GetModules("amazon.aws.s3_bucket", "ansible.builtin.user")
@@ -92,7 +92,7 @@ func TestResolvedTasks_FilterByState(t *testing.T) {
 
 	var resolved ResolvedTasks
 	for _, t := range tasks {
-		resolved = append(resolved, t.resolved(nil))
+		resolved = append(resolved, t.resolved(nil, nil))
 	}
 	filtered := resolved.FilterByState("absent")
 
@@ -110,7 +110,7 @@ d: valueD
 	var task *Task
 	require.NoError(t, decodeYAML([]byte(src), &task))
 
-	resolved := task.resolved(nil)
+	resolved := task.resolved(nil, nil)
 	r := Range{Start: 2, End: 3}
 
 	fields := resolved.GetFieldsByRange(r)

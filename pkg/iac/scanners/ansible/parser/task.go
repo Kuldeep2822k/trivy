@@ -126,13 +126,19 @@ func (t *Task) isRoleInclude() bool {
 	return t.hasModuleKey(withBuiltinPrefix(ModuleImportRole, ModuleIncludeRole))
 }
 
-func (t *Task) resolved(variables vars.Vars) *ResolvedTask {
+func (t *Task) resolved(metadata *iacTypes.Metadata, variables vars.Vars) *ResolvedTask {
 	if variables == nil {
 		variables = make(vars.Vars)
 	}
+
+	meta := t.metadata
+	if metadata != nil {
+		meta = *metadata
+	}
+
 	resolved := &ResolvedTask{
 		Name:     t.inner.Name,
-		Metadata: t.metadata,
+		Metadata: meta,
 		Vars:     variables,
 		Range:    t.rng,
 		Fields:   t.raw,
